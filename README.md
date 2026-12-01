@@ -64,3 +64,15 @@ Expected response:
   }
 }
 ```
+
+## Drug name normalization
+
+The Medicare files spell drug names differently, so `data_pipeline/data_normalizer.py` reduces every generic name to a canonical key (sorted ingredient list) so the datasets can be joined. Rebuild the mapping table with:
+
+```bash
+python -m data_pipeline.data_normalizer
+```
+
+This writes `fixtures/drug_name_map.csv` (raw name, source, canonical key, ingredients, match method, confidence, ATC class). Fix a wrong match by adding a row to `fixtures/drug_name_overrides.csv` and rebuilding; do not edit the generated map by hand. ATC classes come from `fixtures/drug_atc_classes.csv`, which `data_pipeline/atc_lookup.py` extends from NLM RxClass.
+
+Endpoints: `GET /normalize?name=` and `GET /normalize/coverage`.

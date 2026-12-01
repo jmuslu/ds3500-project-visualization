@@ -3,7 +3,14 @@ import logging
 from pathlib import Path
 import pandas as pd
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from data_pipeline import create_cleaning_report, process_data, validate_dataframe
+from data_pipeline import (
+    coverage_report,
+    create_cleaning_report,
+    normalize_drug_name,
+    process_data,
+    select_summary_rows,
+    validate_dataframe,
+)
 from src import (
     HealthResponse,
     MovieCache,
@@ -142,4 +149,68 @@ def process_movies(config: ProcessConfig):
     return {
         "validation_rows_removed": validation_rows_removed,
         "cleaning_report": cleaning_report,
+    }
+
+
+# ---- Drug name normalization (reads the prebuilt fixtures/drug_name_map.csv) ----
+FIXTURES = Path("fixtures")
+
+
+def load_name_map():
+    """Return the name map DataFrame, or raise 503 if it has not been built."""
+    path = FIXTURES / "drug_name_map.csv"
+    if not path.is_file():
+        logger.error("Name map not found: %s", path)
+        raise HTTPException(
+            status_code=503,
+            detail="Name map not built; run: python -m data_pipeline.data_normalizer",
+        )
+    return pd.read_csv(path)
+
+
+@app.get("/normalize", response_model=dict)
+def normalize_name(name: str = Query(min_length=1)):
+    """Return the canonical key, ingredients, ATC class and match method for a generic name."""
+    name_map = load_name_map()
+    lookup = name_map.assign(_raw=name_map["raw_name"].str.lower().str.strip())
+    hits = lookup[lookup["_raw"] == name.lower().strip()]
+
+    if not hits.empty:
+        row = hits.iloc[0]
+        result = {
+            "canonical_key": row["canonical_key"],
+            "ingredients": str(row["ingredients"]).split("|"),
+            "match_method": row["match_method"],
+            "confidence": float(row["confidence"]),
+            "atc_class_id": None if pd.isna(row["atc_class_id"]) else row["atc_class_id"],
+            "atc_class_name": None if pd.isna(row["atc_class_name"]) else row["atc_class_name"],
+            "in_map": True,
+        }
+    else:
+        vocabulary = {item for row in name_map["ingredients"].dropna() for item in row.split("|")}
+        result = normalize_drug_name(name, vocabulary)
+        result.update({"atc_class_id": None, "atc_class_name": None, "in_map": False})
+    result["raw_name"] = name
+    logger.info("Normalized name: %s -> %s (%s)", name, result["canonical_key"], result["match_method"])
+    return result
+
+
+@app.get("/normalize/coverage", response_model=dict)
+def normalize_coverage():
+    """Report how many names, and how much Part D spending, have an ATC class."""
+    name_map = load_name_map()
+    name_map = name_map.assign(has_atc=name_map["atc_class_id"].notna())
+    per_source = {
+        source: coverage_report(group, "has_atc")
+        for source, group in name_map.groupby("source")
+    }
+
+    spending = pd.read_csv(FIXTURES / "medicare_part_d_2024.csv", usecols=["Gnrc_Name", "Mftr_Name", "Tot_Spndng_2024"])
+    spending = select_summary_rows(spending, "part_d")
+    part_d_map = name_map[name_map["source"] == "part_d"].set_index("raw_name")
+    spending = spending.assign(has_atc=spending["Gnrc_Name"].map(part_d_map["has_atc"]).fillna(False))
+    return {
+        "names_by_source": per_source,
+        "part_d_by_spending": coverage_report(spending, "has_atc", "Tot_Spndng_2024"),
+        "match_methods": name_map["match_method"].value_counts().to_dict(),
     }
