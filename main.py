@@ -15,6 +15,7 @@ from src import (
     log_requests,
     setup_logging,
 )
+from src.visualization.routes import router as visual_router
 from src.storage import MOVIE_COLUMNS
 
 setup_logging(verbose=True)
@@ -22,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Data Processing API", version="1.0.0")
 app.middleware("http")(log_requests)  # run log_requests around EVERY request
+app.include_router(visual_router)
 storage = MovieStorage()  # module level: ONE shared storage for all requests
 cache = MovieCache()  # module level: ONE shared cache for all requests
 
