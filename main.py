@@ -6,14 +6,19 @@ from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from data_pipeline import create_cleaning_report, process_data, validate_dataframe
 from src import (
     HealthResponse,
-    MovieCache,
-    MovieDataResponse,
-    MovieProcessingReport,
-    MovieStorage,
-    MovieUploadInfo,
+    DatasetDataResponse,
+    DatasetProcessingReport,
+    DatasetUploadInfo,
     ProcessConfig,
+    ValidationSettings,
+    MissingSettings,
+    OutlierSettings,
+    ProcessingSettings,
+    DataCache,
     log_requests,
-    setup_logging,
+    DatasetStorage,
+    setup_logging
+
 )
 from src.storage import MOVIE_COLUMNS
 
@@ -22,8 +27,8 @@ logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Data Processing API", version="1.0.0")
 app.middleware("http")(log_requests)  # run log_requests around EVERY request
-storage = MovieStorage()  # module level: ONE shared storage for all requests
-cache = MovieCache()  # module level: ONE shared cache for all requests
+storage = DatasetStorage()  # module level: ONE shared storage for all requests
+cache = DataCache()  # module level: ONE shared cache for all requests
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -32,8 +37,8 @@ def health_check():
     return {"status": "ok", "version": "1.0.0"}
 
 
-@app.post("/upload", response_model=MovieUploadInfo)
-async def upload_movies(file: UploadFile = File(...)):
+@app.post("/upload", response_model=DatasetUploadInfo)
+async def upload_movies(file: UploadFile = File(...), file_name: str):
     suffix = Path(file.filename or "").suffix.lower()
     if suffix != ".csv":
         logger.warning("Unsupported file format: %s", suffix)
@@ -46,18 +51,16 @@ async def upload_movies(file: UploadFile = File(...)):
         logger.warning("Cannot read CSV: %s", error)
         raise HTTPException(status_code=400, detail="Cannot read the uploaded CSV")
 
-    if sorted(df.columns) != sorted(MOVIE_COLUMNS):
-        logger.warning("Unexpected columns: %s", list(df.columns))
-        raise HTTPException(status_code=400, detail=f"CSV must have exactly these columns: {MOVIE_COLUMNS}")
+
     if df.empty:
         logger.warning("Uploaded CSV has no data rows")
         raise HTTPException(status_code=400, detail="CSV must contain at least one data row")
-    df = df[MOVIE_COLUMNS]
 
-    storage.save(df)
+    storage.save(df, table_name)
     cache.invalidate()  # only reached if save succeeded (an exception skips this line)
-    logger.info("Uploaded movies: filename=%s, rows=%s", file.filename, len(df))
+    logger.info("Uploaded dataset: filename=%s, rows=%s", file.filename, len(df))
     return {
+        "tablename": table_name
         "filename": file.filename,
         "rows": len(df),
         "columns": len(df.columns),
@@ -65,10 +68,10 @@ async def upload_movies(file: UploadFile = File(...)):
     }
 
 
-@app.get("/movies", response_model=MovieDataResponse)
-def get_movies(limit: int = Query(default=100, ge=1)):
+@app.get("/get_table", response_model=DatasetDataResponse)
+def get_table(limit: int = Query(default=100, ge=1), table_name):
     # look in the cache BEFORE touching SQLite
-    cached = cache.get(limit)
+    cached = cache.get(limit, table_name)
     if cached is not None:  # not "if cached": an empty cached result is still a valid hit
         logger.info("Retrieved movies (cache hit): returned_rows=%s", len(cached["data"]))
         return cached

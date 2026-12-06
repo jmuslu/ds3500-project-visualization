@@ -6,7 +6,8 @@ class HealthResponse(BaseModel):
     version: str
 
 
-class MovieUploadInfo(BaseModel):
+class DatasetUploadInfo(BaseModel):
+    tablename: str
     filename: str
     rows: int
     columns: int
@@ -41,11 +42,11 @@ class ProcessConfig(BaseModel):
     processing: ProcessingSettings = Field(default_factory=ProcessingSettings)  # BLANK 2: which class is the field's type?
 
 
-class MovieDataResponse(BaseModel):
+class DatasetDataResponse(BaseModel):
     data: list[dict]
     total_rows: int
 
 
-class MovieProcessingReport(BaseModel):
+class DatasetProcessingReport(BaseModel):
     validation_rows_removed: int
     cleaning_report: dict[str, int]
