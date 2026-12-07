@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/visual", tags=["visualizations"])
 
 # Change this to the correct database file 
-DB_PATH = "data/movies.db"
+from src.database import DB_PATH  # noqa: E402  (shared with DatasetStorage; tests monkeypatch routes.DB_PATH)
 
 ChartType = Literal["aggregate", "trend", "scatter", "histogram", "summary", "compare", "clusters"]
 Aggregation = Literal["count", "sum", "avg", "min", "max"]
