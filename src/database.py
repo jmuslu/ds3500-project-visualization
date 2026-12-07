@@ -1,5 +1,9 @@
+import re
 import sqlite3
 from pathlib import Path
+
+DB_PATH = "data/datasets.db"  # shared by the storage layer and the /visual router
+TABLE_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
 
 def get_connection(db_path):
@@ -11,19 +15,19 @@ def get_connection(db_path):
 
 
 def initialize_database(db_path):
-    """Create the movie table if it does not exist."""
+    """Create the database file and its folder if they do not exist."""
+    connection = get_connection(db_path)
+    connection.close()
+
+
+def list_tables(db_path):
+    """Return the names of all user tables in the database."""
     connection = get_connection(db_path)
     try:
-        sql_statement = """
-        CREATE TABLE IF NOT EXISTS movies (
-            id INTEGER PRIMARY KEY,
-            title TEXT,
-            release_year INTEGER,
-            rating REAL,
-            genre TEXT
-        )
-        """
-        connection.execute(sql_statement)
-        connection.commit()
+        rows = connection.execute(
+            "SELECT name FROM sqlite_master "
+            "WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        ).fetchall()
+        return [row["name"] for row in rows]
     finally:
         connection.close()

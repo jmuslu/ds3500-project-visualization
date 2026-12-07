@@ -1,66 +1,85 @@
-# Movie API
+# Medicare Drug Spending Explorer
 
-This FastAPI application stores one movie collection in a SQLite database and lets clients upload, retrieve, search, and clean it. `main.py` defines the endpoints and wires together the modules in `src/`: `models.py` holds the Pydantic request and response models, `database.py` creates SQLite connections and the `movies` table, `storage.py` runs the SQL for saving, counting, selecting, and filtering movies, and `cache.py` wraps a fakeredis cache. `POST /upload` validates a CSV that has exactly the columns `title`, `release_year`, `rating`, and `genre`, then replaces the whole collection in one transaction. `GET /movies` returns up to `limit` rows plus the total count, and `GET /movies/search` filters by minimum rating using SQL. `POST /movies/process` reads the stored movies, validates and cleans them with the `data_pipeline` modules (duplicate, missing-value, and outlier handling), and saves the result back. Repeated `GET /movies` requests are answered from the cache for 90 seconds, and the cache is cleared after every successful upload or processing run so stale data is never returned. Because the data lives in `data/movies.db`, it survives a server restart.
+Pick a table, click a chart type, and see what Medicare spends on prescription drugs (2020-2024). Three files from CMS (Part D, Part B and state-level prescribing) spell drug names differently; this project gives each drug one key so the files can be joined and charted together.
 
-## Run the API
+## Start it
 
-```bash
-python -m uvicorn main:app --reload
+Setup (once), then start. Run these in a terminal inside the project folder (PowerShell shown; on macOS/Linux use `venv/bin/python`).
+
+```powershell
+python -m venv venv
+.\venv\Scripts\python -m pip install -r requirements.txt
+.\venv\Scripts\python run_app.py
 ```
 
-Interactive API docs (for demos): http://127.0.0.1:8000/docs
+The first start loads the data (under a minute), then your browser opens the chart page at http://localhost:8501. Press Ctrl+C in the terminal to stop. Starting it again while it is running just reopens the page.
 
-## Run the tests
+## Make your first charts
 
-```bash
-python -m pytest tests -v
+The page opens on the table `all_drugs_joined`. Pick these in the dropdowns:
+
+| # | Chart | Pick | You should see |
+|---|---|---|---|
+| 1 | Spending by drug class | Chart type *Grouped summary*, Group by `atc_class_name`, Summary `sum`, Value `total_spending_2024` | Bars. Top: *Unclassified* $27.7B (vaccines, immune globulins and other drugs with no class), *Direct factor Xa inhibitors* $27.0B, GLP-1 analogues $20.6B |
+| 2 | Part D vs Part B, drugs in both | *Scatter plot*, X `partd_spending_2024`, Y `partb_spending_2024`; open *Filter rows*, tick it, Column `in_part_b`, Condition `=`, Value `1` | 440 dots, one per drug found in both files |
+| 3 | One brand over time | Dataset `spending_by_year`, *Trend over time*, Time column `Year`, Summary `sum`, Value `spending`; filter Column `Brnd_Name`, `=`, `Eliquis` | A rising line from $9.9B (2020) to $20.8B (2024) |
+
+Hover over a bar or dot to see its values. Open **Show data** under any chart for the table behind it.
+
+## The three features
+
+### 1. Drug name map
+
+**What it does:** turns every drug name into one key (its active ingredients, sorted) and a drug class, so `Apixaban`, `APIXABAN` and `Apixaban*` become `apixaban`. It removes salt words (hydrochloride, sodium), trailing `*` and case differences, splits combinations like `A/B`, then matches each ingredient exactly, by prefix, or fuzzily, with manual overrides first. Drug classes (ATC, the WHO system) come from NLM RxClass.
+
+**Where:** `data_pipeline/data_normalizer.py`, `data_pipeline/atc_lookup.py`, the result `fixtures/drug_name_map.csv` (also loaded as the table `drug_name_map`), and `GET /normalize?name=apixaban` on the API.
+
+**Change a wrong match:** add a row to `fixtures/drug_name_overrides.csv`, run `.\venv\Scripts\python -m data_pipeline.data_normalizer`, then reload the data (see Troubleshooting).
+
+**Limits:** 80% of Part D drugs (95% of spending) have a class; the rest show as "Unclassified", mostly vaccines, immune globulins and some insulins. It works on generic names, not brand names. 81 prefix/fuzzy matches have not been checked by hand. A combination drug gets the class of its first ingredient that has one. It only knows the three bundled files.
+
+### 2. SQL joining
+
+**What it does:** joins Part D, Part B and the geography file in SQL, using the name map, into one row per drug. Each file is first matched to the map and summed per key, so a drug can never appear twice. Joined on the key, 440 drugs appear in both Part D and Part B; joined on raw names only 300 do.
+
+```sql
+FROM part_d_spending p
+JOIN drug_name_map m ON m.source = 'part_d' AND m.raw_name = p.Gnrc_Name
+WHERE p.Mftr_Name = 'Overall'            -- skip per-manufacturer rows, or totals double
+GROUP BY m.canonical_key                 -- one row per drug, then LEFT JOIN the other files on it
 ```
 
-## Processing options
+**Where:** `src/joins.py` (the SQL and a check that every total still matches its source file), `src/load_fixtures.py` (loads the files and runs the join), `run_app.py` runs it on first start. Tables it produces:
 
-The `POST /movies/process` request body accepts these values, which are checked by the MP1 pipeline modules, not by the request models:
+| Table | One row per | Columns worth knowing |
+|---|---|---|
+| `all_drugs_joined` | drug (2,045) | `atc_class_name`, `canonical_key`, `total_spending_2024` (Part D + Part B), `partd_…`, `partb_…` (spending, claims, benes), `geo_claims`, `geo_drug_cost`, `in_part_d` / `in_part_b` / `in_geography` (1 or 0) |
+| `spending_by_year` | brand per year | `Brnd_Name`, `Gnrc_Name`, `atc_class_name`, `Year`, `spending`, `claims`, `beneficiaries` |
+| `part_d_spending`, `part_b_spending`, `part_d_geography` | the raw files | everything, one column per year |
+| `drug_name_map` | name | the map from feature 1 |
 
-- `processing.missing.axis`: `"rows"` or `"columns"`
-- `processing.outliers.method`: `"iqr"` or `"zscore"`
+**Limits:** 74 Part B rows have no generic name (skin grafts and wound products, 13% of Part B spending) and are left out of `all_drugs_joined`; they are still in `part_b_spending`. Beneficiary and prescriber counts add across brands, so a person on two brands is counted twice. Drugs missing from a file show blank, not 0.
 
-Any other value returns `400` and leaves the stored movies unchanged. These values are only checked when their step is enabled (`missing.enabled` or `outliers.enabled` is `true`). A request body with the wrong types, such as a string where a list is expected, returns `422`.
+### 3. Visualizations
 
-The column names are specific to the dataset. For the movie sample data:
+**What it does:** a Streamlit page that charts any table, with no code. Chart types: *Grouped summary* (bars: total or average per group), *Trend over time*, *Scatter plot*, *Distribution (histogram)*, *Summary statistics*, *Compare two datasets*, *Clusters*. *Filter rows* limits any chart to matching rows.
 
-- `required_columns`: `"title"`, `"release_year"`, `"rating"`, and `"genre"`
-- `numeric_columns`: `"release_year"` and `"rating"`
-- `outliers.columns`: `"rating"`
+**Where:** `pages/visualize.py` (the page) and `src/visualization/` (the API behind it: `/visual/tables`, `/visual/chart`).
 
-## Sample processing request
+**Limits:** it lists every column of a table, so the joined table is the easiest place to start. Do not sum `part_d_spending` (it has the `Overall` row plus one row per manufacturer).
 
-`POST /movies/process` with the 20-row `fixtures/sample_movies.csv` already uploaded:
+## Troubleshooting
 
-```json
-{
-  "validation": {
-    "required_columns": ["title", "release_year", "rating", "genre"],
-    "numeric_columns": ["release_year", "rating"]
-  },
-  "processing": {
-    "remove_duplicates": true,
-    "missing": {"enabled": true, "axis": "rows"},
-    "outliers": {"enabled": true, "columns": ["rating"], "method": "iqr", "threshold": 1.5}
-  }
-}
-```
+| You see | Fix |
+|---|---|
+| "Can't reach the API" | Run `python run_app.py` again; it starts the API for you. |
+| Dropdown shows old or missing tables | Delete `data/datasets.db`, run `python run_app.py` again (it reloads everything). |
+| `ModuleNotFoundError` | Use `.\venv\Scripts\python`, and run the setup lines again. |
+| "Port already in use" | Something else uses port 8000 or 8501. Close it, or it may be an earlier copy of this app. |
 
-Expected response:
+## For developers
 
-```json
-{
-  "validation_rows_removed": 0,
-  "cleaning_report": {
-    "rows_before": 20,
-    "rows_after": 16,
-    "rows_removed": 4,
-    "columns_before": 4,
-    "columns_after": 4,
-    "columns_removed": 0
-  }
-}
-```
+- Tests: `.\venv\Scripts\python -m pytest tests -v`
+- Reload data without starting the app: `.\venv\Scripts\python -m src.load_fixtures`
+- Raw API docs (when running): http://127.0.0.1:8000/docs (health check, `/normalize`, and the `/visual` chart endpoints).
+- Layout: `main.py` (API), `src/` (storage, SQL joins, loader, visualization API), `data_pipeline/` (the name map and cleaning code), `pages/` (Streamlit), `fixtures/` (CMS files, drug classes, the generated map).
