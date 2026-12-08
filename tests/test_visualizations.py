@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 import main
 from src.visualization import cache as cache_module
-from src.visualization import routes
+from src.visualization import routes as visual_routes
 from src.visualization.cache import VisualCache
 
 
@@ -23,7 +23,7 @@ def visual_client(tmp_path, monkeypatch):
         raw.to_sql("spending", connection, index=False)
         raw[raw["state"] != "CA"].to_sql("spending_cleaned", connection, index=False)
 
-    monkeypatch.setattr(routes, "DB_PATH", str(db_path))
+    monkeypatch.setattr(visual_routes, "DB_PATH", str(db_path))
     monkeypatch.setattr(cache_module, "visual_cache", VisualCache())
     with TestClient(main.app) as client:
         yield client, db_path
@@ -135,3 +135,26 @@ def test_invalid_requests(visual_client):
     assert chart(client, table="spending", chart_type="pie").status_code == 422
     assert chart(client, table="spending", chart_type="histogram",
                  column="amount", bins=1).status_code == 422
+
+
+def test_columns_report_how_they_can_be_used(visual_client):
+    client, _ = visual_client
+    columns = {c["name"]: c for c in client.get("/visual/tables/spending/columns").json()}
+
+    assert columns["state"]["categorical"] and not columns["state"]["numeric"]
+    assert columns["year"]["numeric"] and columns["year"]["temporal"]
+    assert columns["amount"]["numeric"] and not columns["amount"]["categorical"]
+
+
+def test_wrong_data_types_are_rejected(visual_client):
+    client, _ = visual_client
+
+    # A histogram needs a number column, not text.
+    assert chart(client, table="spending", chart_type="histogram", column="state").status_code == 400
+    # A trend needs a time column (dates or years).
+    assert chart(client, table="spending", chart_type="trend", x="state").status_code == 400
+    # Bars must be grouped by a category, not a continuous number like amount.
+    assert chart(client, table="spending", chart_type="aggregate", group_by="amount").status_code == 400
+    # Text can only be filtered with = or !=.
+    assert chart(client, table="spending", chart_type="aggregate", group_by="state",
+                 filter_column="state", filter_op=">", filter_value="MA").status_code == 400
