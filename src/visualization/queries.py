@@ -5,6 +5,7 @@ against what actually exists in the database before it is put into SQL.
 Values (limits, filter values) always go through ? placeholders.
 """
 import logging
+import re
 import sqlite3
 from pathlib import Path
 
@@ -16,6 +17,20 @@ logger = logging.getLogger(__name__)
 AGGREGATIONS = {"count": "COUNT", "sum": "SUM", "avg": "AVG", "min": "MIN", "max": "MAX"}
 FILTER_OPERATORS = {"=", "!=", ">", ">=", "<", "<="}
 NUMERIC_TYPE_HINTS = ("INT", "REAL", "FLOA", "DOUB", "NUM", "DEC")
+
+# A whole-number column with at most this many different values also counts
+# as a category (e.g. year, star rating 1-5), so it can be used to group bars.
+CATEGORY_LIMIT = 20
+# Whole numbers in this range are treated as years, so they can be a time axis.
+YEAR_RANGE = (1800, 2100)
+# Text like 2024-01-31, 1/31/2024, or 2024/01/31 (optionally with a time).
+DATE_PATTERN = re.compile(r"^\d{1,4}[-/]\d{1,2}[-/]\d{1,4}([ T].*)?$")
+
+KIND_HELP = {
+    "numeric": "a number column",
+    "categorical": f"a category column (text, or whole numbers with at most {CATEGORY_LIMIT} different values)",
+    "temporal": "a time column (dates or years)",
+}
 
 
 # ---------- helpers ----------
@@ -57,13 +72,17 @@ def _clean(value):
     return value
 
 
-def _require_column(columns, name, numeric=False):
+def _require_column(columns, name, kind=None):
+    """Check a column exists and, if kind is given, that it has the right data type.
+
+    kind is "numeric", "categorical", or "temporal".
+    """
     if not name:
         raise ValueError("Choose a column")
     if name not in columns:
         raise ValueError(f"Unknown column: {name}")
-    if numeric and not columns[name]["numeric"]:
-        raise ValueError(f"Column {name} is not numeric")
+    if kind and not columns[name][kind]:
+        raise ValueError(f"Column {name} can't be used here. Choose {KIND_HELP[kind]}.")
 
 
 def _agg_expression(columns, agg, value):
@@ -73,7 +92,7 @@ def _agg_expression(columns, agg, value):
         return "COUNT(*)"
     if not value:
         raise ValueError(f"Choose a value column for {agg}")
-    _require_column(columns, value, numeric=True)
+    _require_column(columns, value, kind="numeric")
     return f"{AGGREGATIONS[agg]}({_quote(value)})"
 
 
@@ -91,6 +110,9 @@ def _filter_condition(columns, filter_by):
         raise ValueError("Choose a filter operator")
     if value is None or str(value).strip() == "":
         raise ValueError("Enter a filter value")
+
+    if not columns[column]["numeric"] and operator not in ("=", "!="):
+        raise ValueError(f"Column {column} is text, so it can only be filtered with = or !=")
 
     if columns[column]["numeric"]:
         try:
@@ -118,18 +140,70 @@ def list_tables(db_path):
     return [row["name"] for row in rows]
 
 
+def _looks_like_dates(values):
+    """True if (nearly) all sample values are dates written like 2024-01-31."""
+    text = [str(value).strip() for value in values]
+    if not text or not all(DATE_PATTERN.match(value) for value in text):
+        return False
+    parsed = pd.to_datetime(pd.Series(text), errors="coerce", format="mixed")
+    return parsed.notna().mean() >= 0.9
+
+
+def _profile_column(connection, table, name, declared_type):
+    """Work out how a column can be used: as a number, a category, or time."""
+    column = _quote(name)
+    numeric = _is_numeric(declared_type)
+    whole_numbers = "INT" in (declared_type or "").upper()
+
+    stats = connection.execute(
+        f"SELECT COUNT(DISTINCT {column}) AS distinct_values, "
+        f"MIN({column}) AS low, MAX({column}) AS high FROM {_quote(table)}"
+    ).fetchone()
+    distinct_values = stats["distinct_values"]
+
+    if numeric:
+        categorical = whole_numbers and distinct_values <= CATEGORY_LIMIT
+        temporal = (
+            whole_numbers and stats["low"] is not None
+            and YEAR_RANGE[0] <= stats["low"] and stats["high"] <= YEAR_RANGE[1]
+        )
+    else:
+        sample = [
+            row[0] for row in connection.execute(
+                f"SELECT {column} FROM {_quote(table)} WHERE {column} IS NOT NULL LIMIT 50"
+            )
+        ]
+        temporal = _looks_like_dates(sample)
+        categorical = not temporal
+
+    return {
+        "name": name,
+        "type": declared_type,
+        "numeric": numeric,
+        "categorical": bool(categorical),
+        "temporal": bool(temporal),
+        "distinct_values": distinct_values,
+    }
+
+
 def get_columns(db_path, table):
-    """Return each column's name, declared type, and whether it is numeric.
+    """Return each column's name, type, and which kinds of chart setting it fits.
+
+    numeric: can be summed, averaged, plotted on an axis, or binned.
+    categorical: can be used to group bars (text, or whole numbers with few values).
+    temporal: can be the time axis of a trend (dates, or whole numbers that look like years).
 
     Raises LookupError if the table does not exist.
     """
     if table not in list_tables(db_path):
         raise LookupError(f"Unknown table: {table}")
-    rows = _run(db_path, f"PRAGMA table_info({_quote(table)})")
-    return [
-        {"name": row["name"], "type": row["type"], "numeric": _is_numeric(row["type"])}
-        for row in rows
-    ]
+
+    connection = _connect(db_path)
+    try:
+        rows = connection.execute(f"PRAGMA table_info({_quote(table)})").fetchall()
+        return [_profile_column(connection, table, row["name"], row["type"]) for row in rows]
+    finally:
+        connection.close()
 
 
 def _column_map(db_path, table):
@@ -142,7 +216,7 @@ def aggregate(db_path, table, group_by, agg="count", value=None, limit=20,
               sort_by="value", filter_by=None):
     """Grouped summary: one row per group with a count, sum, avg, min, or max."""
     columns = _column_map(db_path, table)
-    _require_column(columns, group_by)
+    _require_column(columns, group_by, kind="categorical")
     expression = _agg_expression(columns, agg, value)
     condition, params = _filter_condition(columns, filter_by)
 
@@ -162,7 +236,7 @@ def aggregate(db_path, table, group_by, agg="count", value=None, limit=20,
 def trend(db_path, table, x, agg="sum", value=None, window=1, filter_by=None):
     """Trend over time: summarize by an ordered column, plus a rolling average."""
     columns = _column_map(db_path, table)
-    _require_column(columns, x)
+    _require_column(columns, x, kind="temporal")
     expression = _agg_expression(columns, agg, value)
     condition, params = _filter_condition(columns, filter_by)
 
@@ -174,6 +248,11 @@ def trend(db_path, table, x, agg="sum", value=None, window=1, filter_by=None):
     )
     rows = _run(db_path, sql, params)
     df = pd.DataFrame([tuple(row) for row in rows], columns=["period", "value"])
+    if not columns[x]["numeric"]:
+        # Dates stored as text: sort them as real dates, not as text.
+        df["period"] = pd.to_datetime(df["period"], format="mixed")
+        df = df.sort_values("period")
+        df["period"] = df["period"].dt.strftime("%Y-%m-%d")
     df["rolling_avg"] = df["value"].rolling(window=window, min_periods=1).mean()
 
     data = [
@@ -189,8 +268,8 @@ def trend(db_path, table, x, agg="sum", value=None, window=1, filter_by=None):
 def scatter_points(db_path, table, x, y, limit=1000, filter_by=None):
     """Scatter: two numeric columns, one point per row."""
     columns = _column_map(db_path, table)
-    _require_column(columns, x, numeric=True)
-    _require_column(columns, y, numeric=True)
+    _require_column(columns, x, kind="numeric")
+    _require_column(columns, y, kind="numeric")
     if x == y:
         raise ValueError("Choose two different columns")
     condition, params = _filter_condition(columns, filter_by)
@@ -208,7 +287,7 @@ def scatter_points(db_path, table, x, y, limit=1000, filter_by=None):
 def histogram(db_path, table, column, bins=10, filter_by=None):
     """Distribution: how many values of one numeric column fall in each range."""
     columns = _column_map(db_path, table)
-    _require_column(columns, column, numeric=True)
+    _require_column(columns, column, kind="numeric")
     condition, params = _filter_condition(columns, filter_by)
 
     sql = (
