@@ -84,9 +84,10 @@ def choose_summary(numeric_columns, key):
     return agg, value
 
 
-def require_numeric(numeric_columns, needed):
-    if len(numeric_columns) < needed:
-        st.warning(f"This chart needs at least {needed} numeric column(s).")
+def require_columns(options, needed, kind):
+    """Stop with a clear message if the dataset lacks the right kind of column."""
+    if len(options) < needed:
+        st.warning(f"This chart needs at least {needed} {kind} column(s), and this dataset doesn't have enough.")
         st.stop()
 
 
@@ -101,6 +102,28 @@ table = st.selectbox("Dataset", tables)
 columns = get_json(f"/visual/tables/{table}/columns")
 all_columns = [c["name"] for c in columns]
 numeric_columns = [c["name"] for c in columns if c["numeric"]]
+category_columns = [c["name"] for c in columns if c["categorical"]]
+time_columns = [c["name"] for c in columns if c["temporal"]]
+
+
+def kinds(column):
+    labels = [label for key, label in
+              [("numeric", "number"), ("categorical", "category"), ("temporal", "time")]
+              if column[key]]
+    return ", ".join(labels) or "none"
+
+
+with st.expander("How each column can be used"):
+    st.dataframe(pd.DataFrame([
+        {"column": c["name"], "stored as": c["type"], "can be used as": kinds(c),
+         "different values": c["distinct_values"]}
+        for c in columns
+    ]))
+    st.caption(
+        "Number: summed, averaged, plotted, or binned. "
+        "Category: used to group bars (text, or whole numbers with few values). "
+        "Time: the x-axis of a trend (dates or years)."
+    )
 
 chart_label = st.selectbox("Chart type", list(CHART_TYPES))
 chart_type = CHART_TYPES[chart_label]
@@ -109,7 +132,8 @@ params = {"table": table, "chart_type": chart_type}
 # ----- settings for the chosen chart type -----
 
 if chart_type == "aggregate":
-    params["group_by"] = st.selectbox("Group by", all_columns)
+    require_columns(category_columns, 1, "category")
+    params["group_by"] = st.selectbox("Group by (category)", category_columns)
     params["agg"], value = choose_summary(numeric_columns, "aggregate")
     if value:
         params["value"] = value
@@ -118,14 +142,15 @@ if chart_type == "aggregate":
     style = st.selectbox("Show as", ["Bar", "Line"])
 
 elif chart_type == "trend":
-    params["x"] = st.selectbox("Time column (e.g. year or date)", all_columns)
+    require_columns(time_columns, 1, "time (dates or years)")
+    params["x"] = st.selectbox("Time column", time_columns)
     params["agg"], value = choose_summary(numeric_columns, "trend")
     if value:
         params["value"] = value
     params["window"] = st.selectbox("Rolling average window", [1, 3, 5, 7, 12])
 
 elif chart_type in ("scatter", "clusters"):
-    require_numeric(numeric_columns, 2)
+    require_columns(numeric_columns, 2, "number")
     params["x"] = st.selectbox("X axis", numeric_columns, index=0)
     params["y"] = st.selectbox("Y axis", numeric_columns, index=1)
     if chart_type == "clusters":
@@ -133,8 +158,8 @@ elif chart_type in ("scatter", "clusters"):
     params["limit"] = st.slider("Maximum points", 100, 10000, 1000, step=100)
 
 elif chart_type == "histogram":
-    require_numeric(numeric_columns, 1)
-    params["column"] = st.selectbox("Column", numeric_columns)
+    require_columns(numeric_columns, 1, "number")
+    params["column"] = st.selectbox("Column (number)", numeric_columns)
     params["bins"] = st.slider("Number of bins", 2, 50, 10)
 
 elif chart_type == "compare":
@@ -144,12 +169,14 @@ elif chart_type == "compare":
         st.stop()
     params["compare_table"] = st.selectbox("Compare with", other_tables)
     other_columns = get_json(f"/visual/tables/{params['compare_table']}/columns")
-    shared = [c for c in all_columns if c in {o["name"] for o in other_columns}]
-    shared_numeric = [c for c in numeric_columns if c in shared]
-    if not shared:
-        st.warning("These datasets have no columns in common.")
+    other_categories = {o["name"] for o in other_columns if o["categorical"]}
+    other_numeric = {o["name"] for o in other_columns if o["numeric"]}
+    shared_categories = [c for c in category_columns if c in other_categories]
+    shared_numeric = [c for c in numeric_columns if c in other_numeric]
+    if not shared_categories:
+        st.warning("These datasets have no category column in common to group by.")
         st.stop()
-    params["group_by"] = st.selectbox("Group by (shared column)", shared)
+    params["group_by"] = st.selectbox("Group by (shared category)", shared_categories)
     params["agg"], value = choose_summary(shared_numeric, "compare")
     if value:
         params["value"] = value
@@ -162,7 +189,10 @@ with st.expander("Filter rows (optional)"):
     use_filter = st.checkbox("Only include rows where...")
     if use_filter:
         params["filter_column"] = st.selectbox("Column", all_columns, key="filter_column")
-        params["filter_op"] = st.selectbox("Condition", OPERATORS, key="filter_op")
+        is_number = params["filter_column"] in numeric_columns
+        # Text can only be matched exactly; greater/less than only makes sense for numbers.
+        allowed = OPERATORS if is_number else ["=", "!="]
+        params["filter_op"] = st.selectbox("Condition", allowed, key="filter_op")
         params["filter_value"] = st.text_input("Value", key="filter_value")
         if not params["filter_value"]:
             st.info("Enter a value to apply the filter.")
