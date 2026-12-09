@@ -12,7 +12,7 @@ python -m venv venv
 .\venv\Scripts\python run_app.py
 ```
 
-The first start loads the data (under a minute), then your browser opens the chart page at http://localhost:8501. Press Ctrl+C in the terminal to stop. Starting it again while it is running just reopens the page.
+The first start loads the data (under a minute), then your browser opens the app at http://localhost:8501. The menu on the left has three pages: **Charts** (explore the data), **Upload data** (add your own CSV, see feature 3) and **Fix drug names** (correct wrong drug matches, see feature 1). Press Ctrl+C in the terminal to stop. Starting it again while it is running just reopens the page.
 
 ## Make your first charts
 
@@ -34,7 +34,12 @@ Hover over a bar or dot to see its values. Open **Show data** under any chart fo
 
 **Where:** `data_pipeline/data_normalizer.py`, `data_pipeline/atc_lookup.py`, the result `fixtures/drug_name_map.csv` (also loaded as the table `drug_name_map`), and `GET /normalize?name=apixaban` on the API.
 
-**Change a wrong match:** open **Fix drug names** in the app. It lists the uncertain matches, biggest spending first. Type the right drug in the *New key* column and press Save; the fixes go into `fixtures/drug_name_overrides.csv` and the map and joined tables rebuild automatically (up to a minute). To work in Excel instead, use the *Work on the whole map in a file* section at the bottom of that page: download the map, change the `canonical_key` of the rows you want, upload it back, check the list of changes and apply. Only changed rows are used, as overrides. Scripts can use `GET /map/review`, `POST /map/override`, `GET /map/download`, `POST /map/import` and `POST /map/rebuild`.
+**Change a wrong match** (two ways, same result):
+
+1. *In the app:* open **Fix drug names**. It lists the uncertain matches, biggest spending first. Type the right drug in the *New key* column and press **Save fixes**.
+2. *In Excel:* at the bottom of the same page, download the full map, change the `canonical_key` of the rows you want, upload the file back, check the list of changes it shows, and press **Apply these changes**. Only rows whose key you changed are used.
+
+Either way, your fixes are saved as lines in `fixtures/drug_name_overrides.csv` and the map and joined tables rebuild by themselves (up to a minute). You never edit `drug_name_map.csv` by hand; it is regenerated from the CMS files plus that overrides file.
 
 **Limits:** 80% of Part D drugs (95% of spending) have a class; the rest show as "Unclassified", mostly vaccines, immune globulins and some insulins. It works on generic names, not brand names. 81 prefix/fuzzy matches have not been checked by hand. A combination drug gets the class of its first ingredient that has one. It only knows the three bundled files.
 
@@ -87,5 +92,15 @@ GROUP BY m.canonical_key                 -- one row per drug, then LEFT JOIN the
 
 - Tests: `.\venv\Scripts\python -m pytest tests -v`
 - Reload data without starting the app: `.\venv\Scripts\python -m src.load_fixtures`
-- Raw API docs (when running): http://127.0.0.1:8000/docs (health check, `/normalize`, and the `/visual` chart endpoints).
+- Raw API docs (when running): http://127.0.0.1:8000/docs. The app pages call these; you only need them for scripts:
+
+| Endpoint | Does |
+|---|---|
+| `GET /normalize?name=...` | Key and class for one drug name |
+| `GET /map/review` | The uncertain matches the *Fix drug names* page shows |
+| `POST /map/override` | Save fixes (a list of raw name to key) and rebuild |
+| `GET /map/download`, `POST /map/import` | The whole-map file download and re-upload |
+| `POST /map/rebuild` | Rebuild the map and joined tables from the files |
+| `POST /datasets/upload` | Add a CSV as a new dataset |
+| `GET /visual/tables`, `GET /visual/chart` | What the charts page uses |
 - Layout: `main.py` (API), `src/` (storage, SQL joins, loader, visualization API), `data_pipeline/` (the name map and cleaning code), `pages/` (Streamlit), `fixtures/` (CMS files, drug classes, the generated map).
