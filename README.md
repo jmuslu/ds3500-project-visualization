@@ -34,7 +34,7 @@ Hover over a bar or dot to see its values. Open **Show data** under any chart fo
 
 **Where:** `data_pipeline/data_normalizer.py`, `data_pipeline/atc_lookup.py`, the result `fixtures/drug_name_map.csv` (also loaded as the table `drug_name_map`), and `GET /normalize?name=apixaban` on the API.
 
-**Change a wrong match:** open **Fix drug names** in the app. It lists the uncertain matches, biggest spending first. Type the right drug in the *New key* column and press Save; the fixes go into `fixtures/drug_name_overrides.csv` and the map and joined tables rebuild automatically (up to a minute). Scripts can use `GET /map/review`, `POST /map/override` and `POST /map/rebuild`.
+**Change a wrong match:** open **Fix drug names** in the app. It lists the uncertain matches, biggest spending first. Type the right drug in the *New key* column and press Save; the fixes go into `fixtures/drug_name_overrides.csv` and the map and joined tables rebuild automatically (up to a minute). To work in Excel instead, use the *Work on the whole map in a file* section at the bottom of that page: download the map, change the `canonical_key` of the rows you want, upload it back, check the list of changes and apply. Only changed rows are used, as overrides. Scripts can use `GET /map/review`, `POST /map/override`, `GET /map/download`, `POST /map/import` and `POST /map/rebuild`.
 
 **Limits:** 80% of Part D drugs (95% of spending) have a class; the rest show as "Unclassified", mostly vaccines, immune globulins and some insulins. It works on generic names, not brand names. 81 prefix/fuzzy matches have not been checked by hand. A combination drug gets the class of its first ingredient that has one. It only knows the three bundled files.
 

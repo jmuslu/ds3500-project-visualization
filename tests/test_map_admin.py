@@ -113,3 +113,50 @@ def test_saved_override_applies_on_next_upload(env):
     client.post("/map/override", json=body)
     report = upload(client, csv).json()
     assert report["matched_names"] == 1 and report["unmatched_count"] == 0
+
+
+def test_download_returns_the_map_file(env):
+    client, _, _ = env
+    response = client.get("/map/download")
+    assert response.status_code == 200
+    assert response.text.startswith("raw_name,source,canonical_key")
+
+
+def edited_map(**changes):
+    df = MAP.copy()
+    for raw_name, key in changes.items():
+        df.loc[df["raw_name"] == raw_name, "canonical_key"] = key
+    return df.to_csv(index=False)
+
+
+def import_map(client, csv, dry_run):
+    return client.post("/map/import", files={"file": ("m.csv", csv, "text/csv")},
+                       data={"dry_run": str(dry_run).lower()})
+
+
+def test_import_dry_run_lists_changes_without_saving(env):
+    client, fixtures, _ = env
+    report = import_map(client, edited_map(Zzzdrug="realdrug"), True).json()
+    assert report["changed"] == 1
+    assert report["changes"][0] == {"raw_name": "Zzzdrug", "old_key": "zzzdrug", "new_key": "realdrug"}
+    assert not (fixtures / "drug_name_overrides.csv").exists()
+
+
+def test_import_saves_only_changed_rows_and_rebuilds(env, monkeypatch):
+    client, fixtures, _ = env
+    calls = []
+    monkeypatch.setattr(admin, "rebuild", lambda db_path: calls.append(db_path))
+    assert import_map(client, edited_map(Zzzdrug="realdrug"), False).json()["changed"] == 1
+    saved = pd.read_csv(fixtures / "drug_name_overrides.csv")
+    assert saved.to_dict("records") == [{"raw_name": "Zzzdrug", "canonical_key": "realdrug"}]
+    assert len(calls) == 1
+
+
+def test_import_unchanged_file_changes_nothing(env):
+    client, _, _ = env
+    assert import_map(client, MAP.to_csv(index=False), False).json()["changed"] == 0
+
+
+def test_import_rejects_file_without_key_column(env):
+    client, _, _ = env
+    assert import_map(client, "name,other\na,b\n", True).status_code == 422

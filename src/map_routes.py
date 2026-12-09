@@ -1,7 +1,7 @@
 """API endpoints for reviewing/fixing the drug name map and uploading datasets."""
 import logging
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from . import name_map_admin as admin
@@ -54,6 +54,37 @@ def map_override(request: OverrideRequest):
     except FileNotFoundError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     return {"saved": saved, "rebuilt": request.rebuild}
+
+
+@router.get("/map/download")
+def map_download():
+    """The full drug name map as a CSV file."""
+    try:
+        content = admin.map_csv_bytes()
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    return Response(content, media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="drug_name_map.csv"'})
+
+
+@router.post("/map/import")
+async def map_import(file: UploadFile = File(...), dry_run: bool = Form(False)):
+    """Read an edited copy of the map; each changed canonical_key becomes an override and the data rebuilds."""
+    content = await file.read(admin.MAX_UPLOAD_BYTES + 1)
+    try:
+        changes = admin.import_map(content, apply=not dry_run)
+        if changes and not dry_run:
+            admin.rebuild(_db_path())
+            _clear_cache()
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    return {
+        "dry_run": dry_run,
+        "changed": len(changes),
+        "changes": [{"raw_name": r, "old_key": o, "new_key": n} for r, o, n in changes[:200]],
+    }
 
 
 @router.post("/map/rebuild")

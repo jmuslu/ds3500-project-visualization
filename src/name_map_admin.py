@@ -155,3 +155,53 @@ def store_upload(content, filename, table_name, drug_column, db_path, fixtures_d
         "suggestions": suggestions,
         "unmatched_count": len(unmatched),
     }
+
+
+def map_csv_bytes(fixtures_dir=None):
+    """The full name map file, for download."""
+    path = Path(fixtures_dir or FIXTURES_DIR) / MAP_FILE
+    if not path.is_file():
+        raise FileNotFoundError("Name map not built; run: python -m data_pipeline.data_normalizer")
+    return path.read_bytes()
+
+
+def import_map(content, fixtures_dir=None, apply=True):
+    """Compare an edited copy of the map with the current one; save each changed key as an override.
+
+    Only raw_name and canonical_key are read. Returns the list of changes
+    (raw_name, old_key, new_key). With apply=False nothing is saved.
+    """
+    try:
+        edited = pd.read_csv(io.BytesIO(content), dtype=str)
+    except (pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeDecodeError) as error:
+        raise ValueError("Could not read the file as a CSV") from error
+    missing = {"raw_name", "canonical_key"} - set(edited.columns)
+    if missing:
+        raise ValueError(f"The file is missing column(s): {', '.join(sorted(missing))}")
+
+    current = read_name_map(fixtures_dir)
+    current_keys = {(r.source, r.raw_name): r.canonical_key for r in current.itertuples(index=False)}
+    has_source = "source" in edited.columns
+
+    changes = {}  # cleaned raw name -> (raw_name, old_key, new_key)
+    for row in edited.dropna(subset=["raw_name", "canonical_key"]).itertuples(index=False):
+        new_key = row.canonical_key.strip()
+        if not new_key:
+            continue
+        candidates = ([(row.source, row.raw_name)] if has_source
+                      else [(src, row.raw_name) for src in current["source"].unique()])
+        old_key = next((current_keys[c] for c in candidates if c in current_keys), None)
+        if old_key is None:
+            continue  # not a name in the map; ignore rather than invent one
+        new_key = clean_key(new_key)
+        if new_key == old_key:
+            continue
+        cleaned = " / ".join(split_ingredients(row.raw_name))
+        if cleaned in changes and changes[cleaned][2] != new_key:
+            raise ValueError(f"'{row.raw_name}' is given two different keys in the file")
+        changes[cleaned] = (row.raw_name, old_key, new_key)
+
+    result = list(changes.values())
+    if apply and result:
+        save_overrides([(raw, new) for raw, _, new in result], fixtures_dir)
+    return result
