@@ -82,6 +82,7 @@ def main():
         streamlit = subprocess.Popen(
             [sys.executable, "-m", "streamlit", "run", "app.py",
              "--server.headless", "true", "--server.port", str(APP_PORT),
+             "--server.maxUploadSize", "50",  # MB; matches the API limit (MAX_UPLOAD_BYTES)
              "--browser.gatherUsageStats", "false"],
             cwd=ROOT, env={**os.environ, "API_URL": API_URL},  # the page reads API_URL
         )
