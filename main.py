@@ -6,6 +6,7 @@ from fastapi import FastAPI, HTTPException, Query
 
 from data_pipeline import normalize_drug_name
 from src import HealthResponse, log_requests, setup_logging
+from src.map_routes import router as map_router
 from src.visualization.routes import router as visual_router
 
 setup_logging(verbose=True)
@@ -14,6 +15,7 @@ logger = logging.getLogger(__name__)
 app = FastAPI(title="Medicare Drug Spending API", version="1.0.0")
 app.middleware("http")(log_requests)  # run log_requests around EVERY request
 app.include_router(visual_router)
+app.include_router(map_router)
 
 
 @app.get("/health", response_model=HealthResponse)

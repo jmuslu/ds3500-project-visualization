@@ -60,7 +60,13 @@ GROUP BY m.canonical_key                 -- one row per drug, then LEFT JOIN the
 
 **Limits:** 74 Part B rows have no generic name (skin grafts and wound products, 13% of Part B spending) and are left out of `all_drugs_joined`; they are still in `part_b_spending`. Beneficiary and prescriber counts add across brands, so a person on two brands is counted twice. Drugs missing from a file show blank, not 0.
 
-### 3. Visualizations
+### 3. Upload your own data
+
+**What it does:** the **Upload data** page takes a CSV and the name of its drug column, matches the names to the drug map, and stores it as a new dataset you can chart. It shows how many names matched and lists the ones that did not; fix those on **Fix drug names**, then upload again to apply the fixes.
+
+**Where:** `pages/upload.py`, `POST /datasets/upload` (`src/map_routes.py`, `src/name_map_admin.py`). The new table gets three extra columns: `canonical_key`, `match_method`, `atc_class_name`. Built-in table names cannot be reused, and files over 50 MB are refused. Uploads live in `data/datasets.db` only; deleting it removes them.
+
+### 4. Visualizations
 
 **What it does:** a Streamlit page that charts any table, with no code. Chart types: *Grouped summary* (bars: total or average per group), *Trend over time*, *Scatter plot*, *Distribution (histogram)*, *Summary statistics*, *Compare two datasets*, *Clusters*. *Filter rows* limits any chart to matching rows.
 
