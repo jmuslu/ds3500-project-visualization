@@ -1,4 +1,5 @@
 """Logic behind the map review and data upload endpoints (no web code here)."""
+import difflib
 import io
 import logging
 from pathlib import Path
@@ -26,6 +27,7 @@ WEAK_METHODS = ("prefix", "fuzzy", "unresolved")
 MATCHED_METHODS = ("exact", "prefix", "fuzzy", "manual")
 PROTECTED_TABLES = set(RAW_FILES) | {"all_drugs_joined", "spending_by_year"}
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_UNMATCHED_SHOWN = 500
 
 
 def read_name_map(fixtures_dir=None):
@@ -133,13 +135,23 @@ def store_upload(content, filename, table_name, drug_column, db_path, fixtures_d
 
     DatasetStorage(db_path).save(df, table_name)
 
-    unmatched = sorted(n for n, r in results.items() if r["match_method"] not in MATCHED_METHODS)
+    counts = df[drug_column].value_counts()
+    # Names on the most rows first: fixing those changes the most data.
+    unmatched = sorted((n for n, r in results.items() if r["match_method"] not in MATCHED_METHODS),
+                       key=lambda n: (-counts.get(n, 0), n))
     matched_count = len(results) - len(unmatched)
+    shown = unmatched[:MAX_UNMATCHED_SHOWN]
+    suggestions = {}
+    for name in shown:
+        close = difflib.get_close_matches(" / ".join(split_ingredients(name)), vocabulary, n=1, cutoff=0.7)
+        if close:
+            suggestions[name] = close[0]
     return {
         "table": table_name,
         "rows": len(df),
         "unique_names": len(results),
         "matched_names": matched_count,
-        "unmatched_names": unmatched[:200],
+        "unmatched_names": shown,
+        "suggestions": suggestions,
         "unmatched_count": len(unmatched),
     }

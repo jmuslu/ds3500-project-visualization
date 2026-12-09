@@ -95,3 +95,21 @@ def test_upload_matches_names_and_stores_table(env):
 def test_upload_rejects_bad_input(env, csv, table, column, status):
     client, _, _ = env
     assert upload(client, csv, table, column).status_code == status
+
+
+def test_upload_suggests_close_matches_and_orders_by_rows(env):
+    client, _, _ = env
+    report = upload(client, "drug,cost\nApixabin,1\nApixabin,1\nQqqqq,1\nMetformn,1\n").json()
+    assert report["unmatched_names"][0] == "Apixabin"          # on the most rows
+    assert report["suggestions"]["Apixabin"] == "apixaban"
+    assert "Qqqqq" not in report["suggestions"]
+
+
+def test_saved_override_applies_on_next_upload(env):
+    client, _, _ = env
+    csv = "drug,cost\nNopeDrug,1\n"
+    assert upload(client, csv).json()["matched_names"] == 0
+    body = {"overrides": [{"raw_name": "NopeDrug", "canonical_key": "apixaban"}], "rebuild": False}
+    client.post("/map/override", json=body)
+    report = upload(client, csv).json()
+    assert report["matched_names"] == 1 and report["unmatched_count"] == 0
