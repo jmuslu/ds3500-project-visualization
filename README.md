@@ -26,7 +26,7 @@ The page opens on the table `all_drugs_joined`. Pick these in the dropdowns:
 
 Hover over a bar or dot to see its values. Open **Show data** under any chart for the table behind it.
 
-## The three features
+## The four features
 
 ### 1. Drug name map
 
@@ -34,7 +34,7 @@ Hover over a bar or dot to see its values. Open **Show data** under any chart fo
 
 **Where:** `data_pipeline/data_normalizer.py`, `data_pipeline/atc_lookup.py`, the result `fixtures/drug_name_map.csv` (also loaded as the table `drug_name_map`), and `GET /normalize?name=apixaban` on the API.
 
-**Change a wrong match:** add a row to `fixtures/drug_name_overrides.csv`, run `.\venv\Scripts\python -m data_pipeline.data_normalizer`, then reload the data (see Troubleshooting).
+**Change a wrong match:** open **Fix drug names** in the app. It lists the uncertain matches, biggest spending first. Type the right drug in the *New key* column and press Save; the fixes go into `fixtures/drug_name_overrides.csv` and the map and joined tables rebuild automatically (up to a minute). Scripts can use `GET /map/review`, `POST /map/override` and `POST /map/rebuild`.
 
 **Limits:** 80% of Part D drugs (95% of spending) have a class; the rest show as "Unclassified", mostly vaccines, immune globulins and some insulins. It works on generic names, not brand names. 81 prefix/fuzzy matches have not been checked by hand. A combination drug gets the class of its first ingredient that has one. It only knows the three bundled files.
 
