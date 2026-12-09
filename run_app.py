@@ -80,7 +80,7 @@ def main():
 
         print(f"Opening the charts at {APP_URL} (press Ctrl+C here to stop)")
         streamlit = subprocess.Popen(
-            [sys.executable, "-m", "streamlit", "run", "pages/visualize.py",
+            [sys.executable, "-m", "streamlit", "run", "app.py",
              "--server.headless", "true", "--server.port", str(APP_PORT),
              "--browser.gatherUsageStats", "false"],
             cwd=ROOT, env={**os.environ, "API_URL": API_URL},  # the page reads API_URL
