@@ -37,7 +37,7 @@ Hover over a bar or dot to see its values. Open **Show data** under any chart fo
 **Change a wrong match** (two ways, same result):
 
 1. *In the app:* open **Fix drug names**. It lists the uncertain matches, biggest spending first. Type the right drug in the *New key* column and press **Save fixes**.
-2. *In Excel:* Hover over the table with your cursor, along the top right of it there is an option to download the full map, change the `canonical_key` of the rows you want, upload the file back, check the list of changes it shows, and press **Apply these changes**. Only rows whose key you changed are used.
+2. *In Excel:* On the dashboard app, first hover over the table with your cursor, along the top right of it there is an option to download the full map as a csv, change the `canonical_key` of the rows you want, upload the file back, check the list of changes it shows, and press **Apply these changes**. Only rows whose key you changed are used.
 
 Either way, your fixes are saved as lines in `fixtures/drug_name_overrides.csv` and the map and joined tables rebuild by themselves (up to a minute). You never edit `drug_name_map.csv` by hand; it is regenerated from the CMS files plus that overrides file.
 
