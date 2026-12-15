@@ -151,7 +151,7 @@ Either way, your fixes are saved as lines in `fixtures/drug_name_overrides.csv` 
 
 **Limits:** 80% of Part D drugs (95% of spending) have a class; the rest show as "Unclassified", mostly vaccines, immune globulins and some insulins. It works on generic names, not brand names. 81 prefix/fuzzy matches have not been checked by hand. A combination drug gets the class of its first ingredient that has one. It only knows the three bundled files.
 
-### 2. SQL joining (Tom Byass; integrated into `main` by Joseph Muslu, branch `feature/dataset-api`)
+### 2. SQL joining (Thomas Byass; integrated into `main` by Joseph Muslu, branch `feature/dataset-api`)
 
 **What it does:** joins Part D, Part B and the geography file in SQL, using the name map, into one row per drug. Each file is first matched to the map and summed per key, so a drug can never appear twice. Joined on the key, 440 drugs appear in both Part D and Part B; joined on raw names only 300 do.
 
