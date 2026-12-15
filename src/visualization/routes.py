@@ -14,6 +14,7 @@ from .queries import (
     aggregate,
     clusters,
     compare,
+    compare_columns,
     get_columns,
     histogram,
     list_tables,
@@ -28,11 +29,12 @@ router = APIRouter(prefix="/visual", tags=["visualizations"])
 # Change this to the correct database file 
 from src.database import DB_PATH  # noqa: E402  (shared with DatasetStorage; tests monkeypatch routes.DB_PATH)
 
-ChartType = Literal["aggregate", "trend", "scatter", "histogram", "summary", "compare", "clusters"]
+ChartType = Literal["aggregate", "compare_columns", "trend", "scatter", "histogram",
+                    "summary", "compare", "clusters"]
 Aggregation = Literal["count", "sum", "avg", "min", "max"]
 Operator = Literal["=", "!=", ">", ">=", "<", "<="]
 
-DEFAULT_LIMITS = {"aggregate": 20, "compare": 20, "scatter": 1000, "clusters": 1000}
+DEFAULT_LIMITS = {"aggregate": 20, "compare_columns": 20, "compare": 20, "scatter": 1000, "clusters": 1000}
 
 
 def _cache():
@@ -64,6 +66,9 @@ def get_chart(
     group_by: str | None = None,
     agg: Aggregation = "count",
     value: str | None = None,
+    values: list[str] | None = Query(default=None),
+    other: bool = False,
+    share: bool = False,
     x: str | None = None,
     y: str | None = None,
     column: str | None = None,
@@ -80,7 +85,7 @@ def get_chart(
     """Return the data for one chart. The settings used depend on chart_type."""
     params = {
         "table": table, "chart_type": chart_type, "group_by": group_by, "agg": agg,
-        "value": value, "x": x, "y": y, "column": column, "compare_table": compare_table,
+        "value": value, "values": values, "other": other, "share": share, "x": x, "y": y, "column": column, "compare_table": compare_table,
         "sort_by": sort_by, "window": window, "bins": bins, "k": k, "limit": limit,
         "filter_column": filter_column, "filter_op": filter_op, "filter_value": filter_value,
     }
@@ -96,7 +101,10 @@ def get_chart(
 
     try:
         if chart_type == "aggregate":
-            data = aggregate(DB_PATH, table, group_by, agg, value, limit, sort_by, filter_by)
+            data = aggregate(DB_PATH, table, group_by, agg, value, limit, sort_by, filter_by,
+                             other, share)
+        elif chart_type == "compare_columns":
+            data = compare_columns(DB_PATH, table, group_by, values, agg, limit, sort_by, filter_by)
         elif chart_type == "trend":
             data = trend(DB_PATH, table, x, agg, value, window, filter_by)
         elif chart_type == "scatter":

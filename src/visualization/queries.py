@@ -213,23 +213,91 @@ def _column_map(db_path, table):
 # ---------- chart types ----------
 
 def aggregate(db_path, table, group_by, agg="count", value=None, limit=20,
-              sort_by="value", filter_by=None):
-    """Grouped summary: one row per group with a count, sum, avg, min, or max."""
+              sort_by="value", filter_by=None, other=False, share=False):
+    """Grouped summary: one row per group with a count, sum, avg, min, or max.
+
+    other=True adds one "Other" row summarizing every group past the limit,
+    so the chart still covers all the data.
+    share=True adds each group's percent of the total (count and sum only,
+    since a percent of an average or a maximum has no meaning).
+    """
     columns = _column_map(db_path, table)
     _require_column(columns, group_by, kind="categorical")
     expression = _agg_expression(columns, agg, value)
     condition, params = _filter_condition(columns, filter_by)
+    if share and agg not in ("count", "sum"):
+        raise ValueError("Share of total only works with count or sum")
 
+    base_conditions = [f"{_quote(group_by)} IS NOT NULL", condition]
     order = "agg_value DESC, grp ASC" if sort_by == "value" else "grp ASC"
     sql = (
         f"SELECT {_quote(group_by)} AS grp, {expression} AS agg_value "
+        f"FROM {_quote(table)}{_where(base_conditions)} "
+        f"GROUP BY grp ORDER BY {order} LIMIT ?"
+    )
+    rows = _run(db_path, sql, params + [limit])
+    data = [{"group": row["grp"], "value": _clean(row["agg_value"])} for row in rows]
+
+    if other and data:
+        # Summarize every row whose group is NOT one of the groups shown.
+        shown = [row["group"] for row in data]
+        placeholders = ", ".join("?" for _ in shown)
+        rest_sql = (
+            f"SELECT COUNT(DISTINCT {_quote(group_by)}) AS n, {expression} AS agg_value "
+            f"FROM {_quote(table)}"
+            f"{_where(base_conditions + [f'{_quote(group_by)} NOT IN ({placeholders})'])}"
+        )
+        rest = _run(db_path, rest_sql, params + shown)[0]
+        if rest["n"]:
+            data.append({"group": "Other", "value": _clean(rest["agg_value"]),
+                         "groups_in_other": rest["n"]})
+
+    if share:
+        total_sql = (
+            f"SELECT {expression} AS total FROM {_quote(table)}{_where(base_conditions)}"
+        )
+        total = _run(db_path, total_sql, params)[0]["total"] or 0
+        for row in data:
+            row["share"] = _clean(100 * (row["value"] or 0) / total) if total else None
+
+    logger.debug("Aggregate %s: %s(%s) by %s -> %d groups (other=%s, share=%s)",
+                 table, agg, value, group_by, len(data), other, share)
+    return data
+
+
+def compare_columns(db_path, table, group_by, values, agg="sum", limit=20,
+                    sort_by="value", filter_by=None):
+    """Compare several number columns of ONE table, side by side per group.
+
+    Example: Part D spending next to Part B spending for each drug class.
+    Sorted by the first value column.
+    """
+    columns = _column_map(db_path, table)
+    _require_column(columns, group_by, kind="categorical")
+    if agg == "count":
+        raise ValueError("Comparing columns needs sum, avg, min or max, not count")
+    values = list(dict.fromkeys(values or []))  # drop repeats, keep order
+    if len(values) < 2:
+        raise ValueError("Choose at least two number columns to compare")
+    if len(values) > 4:
+        raise ValueError("Choose at most four number columns to compare")
+    expressions = [_agg_expression(columns, agg, value) for value in values]
+    condition, params = _filter_condition(columns, filter_by)
+
+    selected = ", ".join(f"{expr} AS v{i}" for i, expr in enumerate(expressions))
+    order = "v0 DESC, grp ASC" if sort_by == "value" else "grp ASC"
+    sql = (
+        f"SELECT {_quote(group_by)} AS grp, {selected} "
         f"FROM {_quote(table)}"
         f"{_where([f'{_quote(group_by)} IS NOT NULL', condition])} "
         f"GROUP BY grp ORDER BY {order} LIMIT ?"
     )
     rows = _run(db_path, sql, params + [limit])
-    data = [{"group": row["grp"], "value": _clean(row["agg_value"])} for row in rows]
-    logger.debug("Aggregate %s: %s(%s) by %s -> %d groups", table, agg, value, group_by, len(data))
+    data = [
+        {"group": row["grp"], **{value: _clean(row[f"v{i}"]) for i, value in enumerate(values)}}
+        for row in rows
+    ]
+    logger.debug("Compare columns %s: %s(%s) by %s -> %d groups", table, agg, values, group_by, len(data))
     return data
 
 

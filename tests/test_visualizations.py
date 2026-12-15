@@ -158,3 +158,56 @@ def test_wrong_data_types_are_rejected(visual_client):
     # Text can only be filtered with = or !=.
     assert chart(client, table="spending", chart_type="aggregate", group_by="state",
                  filter_column="state", filter_op=">", filter_value="MA").status_code == 400
+
+def test_top_groups_with_other(visual_client):
+    client, _ = visual_client
+    body = chart(client, table="spending", chart_type="aggregate", group_by="state",
+                 agg="sum", value="amount", limit=1, other=True).json()
+
+    # CA is the top group; MA (30) and NY (12) are rolled into "Other".
+    assert body["data"] == [
+        {"group": "CA", "value": 100.0},
+        {"group": "Other", "value": 42.0, "groups_in_other": 2},
+    ]
+
+
+def test_share_of_total(visual_client):
+    client, _ = visual_client
+    body = chart(client, table="spending", chart_type="aggregate", group_by="state",
+                 agg="sum", value="amount", limit=1, other=True, share=True).json()
+
+    shares = [row["share"] for row in body["data"]]
+    assert shares[0] == pytest.approx(100 * 100 / 142, abs=0.001)
+    assert sum(shares) == pytest.approx(100, abs=0.001)
+
+    # A percent of an average has no meaning, so it is rejected.
+    assert chart(client, table="spending", chart_type="aggregate", group_by="state",
+                 agg="avg", value="amount", share=True).status_code == 400
+
+
+def test_compare_columns(visual_client):
+    client, db_path = visual_client
+    with sqlite3.connect(db_path) as connection:
+        pd.DataFrame({
+            "drug_class": ["Heart", "Heart", "Diabetes"],
+            "part_d": [10.0, 5.0, 40.0],
+            "part_b": [1.0, 2.0, 0.0],
+        }).to_sql("by_part", connection, index=False)
+
+    body = client.get("/visual/chart", params={
+        "table": "by_part", "chart_type": "compare_columns", "group_by": "drug_class",
+        "agg": "sum", "values": ["part_d", "part_b"],
+    }).json()
+    assert body["data"] == [
+        {"group": "Diabetes", "part_d": 40.0, "part_b": 0.0},
+        {"group": "Heart", "part_d": 15.0, "part_b": 3.0},
+    ]
+
+    one_column = client.get("/visual/chart", params={
+        "table": "by_part", "chart_type": "compare_columns", "group_by": "drug_class",
+        "agg": "sum", "values": ["part_d"]})
+    assert one_column.status_code == 400
+    text_column = client.get("/visual/chart", params={
+        "table": "by_part", "chart_type": "compare_columns", "group_by": "drug_class",
+        "agg": "sum", "values": ["part_d", "drug_class"]})
+    assert text_column.status_code == 400
